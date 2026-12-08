@@ -51,7 +51,13 @@ def main():
     parser.add_argument("--standard-plate", action="store_true",
                         help="Limitează decodarea la plăcuțe standard cu litere, cifre și trei litere finale")
     parser.add_argument("--refine-crop", action="store_true", help="Compară mai multe decupaje pentru OCR")
+    parser.add_argument("--stabilize", action="store_true", help="Afișează citirile repetate pe aceeași zonă video")
+    parser.add_argument("--roi", nargs=4, type=float, metavar=("X1", "Y1", "X2", "Y2"),
+                        help="Limitează căutarea la o regiune normalizată a cadrului")
+    parser.add_argument("--tight-plate", action="store_true", help="Rulează OCR pe contururile dreptunghiulare din detecție")
     args = parser.parse_args()
+    if args.roi and not (0 <= args.roi[0] < args.roi[2] <= 1 and 0 <= args.roi[1] < args.roi[3] <= 1):
+        parser.error("--roi trebuie să fie un dreptunghi în intervalul [0, 1]")
     if args.standard_plate and args.beam_width is None:
         parser.error("--standard-plate necesită --beam-width")
     if not 0 <= args.ocr_inset < 0.5:
@@ -70,8 +76,8 @@ def main():
     from inference.pipeline import PlateReader, process_video
 
     try:
-        reader = PlateReader(args.detector, args.ocr, args.min_score, args.margin, args.beam_width, args.ocr_inset, args.standard_plate, args.refine_crop)
-        frames, readings = process_video(args.video, args.output, reader)
+        reader = PlateReader(args.detector, args.ocr, args.min_score, args.margin, args.beam_width, args.ocr_inset, args.standard_plate, args.refine_crop, args.tight_plate)
+        frames, readings = process_video(args.video, args.output, reader, stabilize=args.stabilize, roi=args.roi)
     except (OSError, ValueError, cv2.error) as error:
         parser.exit(1, f"{error}\n")
     print(f"Cadre procesate: {frames} | Cadre cu predicție OCR: {readings}")

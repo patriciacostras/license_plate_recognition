@@ -9,6 +9,8 @@ from torch.nn import functional as F
 from PIL import Image
 
 from config import DEVICE
+from inference.plate_regions import tight_plate_regions
+from inference.video_stability import StablePlate
 from models.detection_cnn import DetectionCNN, best_boxes
 from models.recognition_cnn import ALPHABET, RecognitionCNN, decode_beam, decode_greedy
 from preprocessing.detection_dataset import prepare_detector_image
@@ -16,7 +18,7 @@ from preprocessing.recognition_dataset import IMAGE_SIZE, inset_plate, prepare_p
 
 
 class PlateReader:
-    def __init__(self, detector_path, ocr_path, min_score, margin, beam_width=None, ocr_inset=0, standard_plate=False, refine_crop=False):
+    def __init__(self, detector_path, ocr_path, min_score, margin, beam_width=None, ocr_inset=0, standard_plate=False, refine_crop=False, tight_plate=False):
         torch.set_num_threads(min(4, torch.get_num_threads()))
         detector = torch.load(detector_path, map_location="cpu", weights_only=True)
         ocr = torch.load(ocr_path, map_location="cpu", weights_only=True)
@@ -36,6 +38,7 @@ class PlateReader:
         self.ocr_inset = ocr_inset
         self.standard_plate = standard_plate
         self.refine_crop = refine_crop
+        self.tight_plate = tight_plate
 
     @torch.inference_mode()
     def read(self, frame):
@@ -66,7 +69,15 @@ class PlateReader:
                 bounds.append(candidate)
         if not bounds:
             return None
-        if not self.refine_crop:
+        if self.tight_plate:
+            left, top, right, bottom = bounds[0]
+            pad_x, pad_y = (right - left) // 3, (bottom - top)
+            search = (max(0, left - pad_x), max(0, top - pad_y),
+                      min(image.width, right + pad_x), min(image.height, bottom + pad_y))
+            bounds = tight_plate_regions(image, search)
+            if not bounds:
+                return None
+        if not self.refine_crop and not self.tight_plate:
             return bounds[0], self.recognize(image.crop(bounds[0]))
 
         logits = self.ocr(torch.stack([self.prepare_crop(image.crop(box)) for box in bounds]))
@@ -95,7 +106,7 @@ class PlateReader:
         return self.decode(self.ocr(self.prepare_crop(crop).unsqueeze(0)))[0]
 
 
-def process_video(source, output, reader):
+def process_video(source, output, reader, *, stabilize=False, roi=None):
     if not source.is_file():
         raise ValueError(f"Fișierul video nu există: {source}")
     codecs = {".mp4": "mp4v", ".webm": "VP80"}
@@ -115,6 +126,12 @@ def process_video(source, output, reader):
         if not ok or not isfinite(fps) or fps <= 0:
             raise ValueError("Clipul trebuie să conțină cadre și o rată FPS validă.")
         height, width = frame.shape[:2]
+        tracker = StablePlate(fps) if stabilize else None
+        if roi is None:
+            x1, y1, x2, y2 = 0, 0, width, height
+        else:
+            x1, y1 = floor(roi[0] * width), floor(roi[1] * height)
+            x2, y2 = ceil(roi[2] * width), ceil(roi[3] * height)
         padded_width, padded_height = width + width % 2, height + height % 2
         with TemporaryDirectory(dir=output.parent) as directory:
             temporary = Path(directory) / f"video{suffix}"
@@ -125,7 +142,12 @@ def process_video(source, output, reader):
                 if not writer.isOpened():
                     raise ValueError("OpenCV nu poate crea fișierul video.")
                 while ok:
-                    result = reader.read(frame)
+                    result = reader.read(frame[y1:y2, x1:x2])
+                    if result is not None:
+                        (left, top, right, bottom), text = result
+                        result = (left + x1, top + y1, right + x1, bottom + y1), text
+                    if tracker is not None:
+                        result = tracker.update(result, frames)
                     if result is not None:
                         (left, top, right, bottom), text = result
                         color = (50, 235, 80)
@@ -133,7 +155,7 @@ def process_video(source, output, reader):
                         caption = f"OCR: {text}" if text else "OCR: text necitit"
                         position = (left, max(18, top - 6))
                     else:
-                        caption, position, color = "Placuta nedetectata", (12, 24), (230, 230, 230)
+                        caption, position, color = "Placuta neconfirmata" if stabilize else "Placuta nedetectata", (12, 24), (230, 230, 230)
                         text = ""
                     text_width = cv2.getTextSize(caption, cv2.FONT_HERSHEY_SIMPLEX, 0.65, 2)[0][0]
                     position = (max(0, min(position[0], width - text_width - 4)), position[1])
