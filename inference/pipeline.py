@@ -5,6 +5,7 @@ from tempfile import TemporaryDirectory
 
 import cv2
 import torch
+from torch.nn import functional as F
 from PIL import Image
 
 from config import DEVICE
@@ -15,7 +16,7 @@ from preprocessing.recognition_dataset import IMAGE_SIZE, inset_plate, prepare_p
 
 
 class PlateReader:
-    def __init__(self, detector_path, ocr_path, min_score, margin, beam_width=None, ocr_inset=0, standard_plate=False):
+    def __init__(self, detector_path, ocr_path, min_score, margin, beam_width=None, ocr_inset=0, standard_plate=False, refine_crop=False):
         torch.set_num_threads(min(4, torch.get_num_threads()))
         detector = torch.load(detector_path, map_location="cpu", weights_only=True)
         ocr = torch.load(ocr_path, map_location="cpu", weights_only=True)
@@ -34,6 +35,7 @@ class PlateReader:
         self.beam_width = beam_width
         self.ocr_inset = ocr_inset
         self.standard_plate = standard_plate
+        self.refine_crop = refine_crop
 
     @torch.inference_mode()
     def read(self, frame):
@@ -48,32 +50,58 @@ class PlateReader:
         if score < self.min_score:
             return None
         x, y, width, height = best_boxes(logits)[0].tolist()
-        half_width, half_height = width * (0.5 + self.margin), height * (0.5 + self.margin)
-        left = max(0, floor((x - half_width) * image.width))
-        top = max(0, floor((y - half_height) * image.height))
-        right = min(image.width, ceil((x + half_width) * image.width))
-        bottom = min(image.height, ceil((y + half_height) * image.height))
-        if right <= left or bottom <= top:
+        variants = [(1.0, 1.0)]
+        if self.refine_crop:
+            variants.extend(((0.85, 0.8), (1.0, 0.8), (1.0, 1.2), (1.15, 1.2), (1.15, 1.45)))
+        bounds = []
+        for width_scale, height_scale in variants:
+            half_width = width * (0.5 + self.margin) * width_scale
+            half_height = height * (0.5 + self.margin) * height_scale
+            left = max(0, floor((x - half_width) * image.width))
+            top = max(0, floor((y - half_height) * image.height))
+            right = min(image.width, ceil((x + half_width) * image.width))
+            bottom = min(image.height, ceil((y + half_height) * image.height))
+            candidate = (left, top, right, bottom)
+            if right > left and bottom > top and candidate not in bounds:
+                bounds.append(candidate)
+        if not bounds:
             return None
-        bounds = (left, top, right, bottom)
-        return bounds, self.recognize(image.crop(bounds))
+        if not self.refine_crop:
+            return bounds[0], self.recognize(image.crop(bounds[0]))
+
+        logits = self.ocr(torch.stack([self.prepare_crop(image.crop(box)) for box in bounds]))
+        texts = self.decode(logits)
+        ranked = []
+        for index, text in enumerate(texts):
+            if not text:
+                continue
+            targets = torch.tensor([ALPHABET.index(character) + 1 for character in text])
+            log_probs = logits[index].log_softmax(dim=-1).unsqueeze(1)
+            loss = F.ctc_loss(log_probs, targets, [len(log_probs)], [len(text)], reduction="sum")
+            ranked.append((loss.item() / len(text), index))
+        _, best = min(ranked, default=(float("inf"), 0))
+        return bounds[best], texts[best]
+
+    def prepare_crop(self, crop):
+        return inset_plate(prepare_plate(crop, self.ocr_resize_mode), self.ocr_inset)
+
+    def decode(self, logits):
+        if self.beam_width is None:
+            return decode_greedy(logits)
+        return decode_beam(logits, self.beam_width, standard_plate=self.standard_plate)
 
     @torch.inference_mode()
     def recognize(self, crop):
-        plate = prepare_plate(crop, self.ocr_resize_mode)
-        logits = self.ocr(inset_plate(plate, self.ocr_inset).unsqueeze(0))
-        if self.beam_width is None:
-            texts = decode_greedy(logits)
-        else:
-            texts = decode_beam(logits, self.beam_width, standard_plate=self.standard_plate)
-        return texts[0]
+        return self.decode(self.ocr(self.prepare_crop(crop).unsqueeze(0)))[0]
 
 
 def process_video(source, output, reader):
     if not source.is_file():
         raise ValueError(f"Fișierul video nu există: {source}")
-    if output.suffix.lower() != ".mp4" or output.exists():
-        raise ValueError("Alege o cale nouă cu extensia .mp4 pentru ieșire.")
+    codecs = {".mp4": "mp4v", ".webm": "VP80"}
+    suffix = output.suffix.lower()
+    if suffix not in codecs or output.exists():
+        raise ValueError("Alege o cale nouă cu extensia .mp4 sau .webm pentru ieșire.")
     if not output.parent.is_dir():
         raise ValueError(f"Directorul de ieșire nu există: {output.parent}")
 
@@ -89,13 +117,13 @@ def process_video(source, output, reader):
         height, width = frame.shape[:2]
         padded_width, padded_height = width + width % 2, height + height % 2
         with TemporaryDirectory(dir=output.parent) as directory:
-            temporary = Path(directory) / "video.mp4"
+            temporary = Path(directory) / f"video{suffix}"
             writer = cv2.VideoWriter(
-                str(temporary), cv2.VideoWriter_fourcc(*"mp4v"), fps, (padded_width, padded_height)
+                str(temporary), cv2.VideoWriter_fourcc(*codecs[suffix]), fps, (padded_width, padded_height)
             )
             try:
                 if not writer.isOpened():
-                    raise ValueError("OpenCV nu poate crea fișierul MP4.")
+                    raise ValueError("OpenCV nu poate crea fișierul video.")
                 while ok:
                     result = reader.read(frame)
                     if result is not None:

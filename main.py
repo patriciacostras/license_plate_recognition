@@ -39,7 +39,7 @@ def check_environment():
 def main():
     parser = argparse.ArgumentParser(description="Recunoașterea plăcuțelor dintr-un fișier video.")
     parser.add_argument("--video", type=Path, help="Fișierul video de intrare")
-    parser.add_argument("--output", type=Path, help="Fișierul MP4 adnotat")
+    parser.add_argument("--output", type=Path, help="Fișierul MP4 sau WebM adnotat")
     checkpoints = Path(__file__).resolve().parent / "models" / "checkpoints"
     parser.add_argument("--detector", type=Path, default=checkpoints / "detector-context.pt")
     parser.add_argument("--ocr", type=Path, default=checkpoints / "ocr-context.pt")
@@ -50,6 +50,7 @@ def main():
                         help="Margine interioară pentru intrarea OCR, ca fracție din fiecare latură")
     parser.add_argument("--standard-plate", action="store_true",
                         help="Limitează decodarea la plăcuțe standard cu litere, cifre și trei litere finale")
+    parser.add_argument("--refine-crop", action="store_true", help="Compară mai multe decupaje pentru OCR")
     args = parser.parse_args()
     if args.standard_plate and args.beam_width is None:
         parser.error("--standard-plate necesită --beam-width")
@@ -69,7 +70,7 @@ def main():
     from inference.pipeline import PlateReader, process_video
 
     try:
-        reader = PlateReader(args.detector, args.ocr, args.min_score, args.margin, args.beam_width, args.ocr_inset, args.standard_plate)
+        reader = PlateReader(args.detector, args.ocr, args.min_score, args.margin, args.beam_width, args.ocr_inset, args.standard_plate, args.refine_crop)
         frames, readings = process_video(args.video, args.output, reader)
     except (OSError, ValueError, cv2.error) as error:
         parser.exit(1, f"{error}\n")

@@ -72,3 +72,9 @@ Evaluează OCR-ul pe decupajele adnotate și fluxul complet pe fotografiile orig
 Detectorul cu straturi suplimentare a obținut 30/67 la IoU ≥ 0,5 pe validare. Configurația video a obținut 5/34 citiri exacte pe fotografiile originale din validare. Pe setul separat de 60 de plăcuțe transcrise manual, OCR-ul a citit 42/60 exact din decupajele adnotate, iar fluxul complet a citit 15/60 exact din fotografiile originale.
 
 Exportul MP4 a fost verificat pe un clip de probă de 48 de cadre, compus din șase fotografii de test. Numărul a fost citit integral în una dintre cele șase scene. Evaluarea pe o filmare reală rămâne de făcut.
+
+Pentru a compara mai multe decupaje în jurul aceleiași detecții, adaugă `--refine-crop`. Evaluarea pe aceleași 60 de fotografii a crescut de la 15 la 21 de numere citite integral. Pentru previzualizare în VS Code, alege o ieșire `.webm`.
+
+```bash
+.venv/bin/python main.py --video clip.mov --output clip-adnotat.webm --beam-width 20 --standard-plate --refine-crop
+```

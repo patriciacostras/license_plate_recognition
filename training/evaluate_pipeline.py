@@ -21,6 +21,7 @@ def main():
                         help="Margine interioară pentru intrarea OCR, ca fracție din fiecare latură")
     parser.add_argument("--standard-plate", action="store_true",
                         help="Limitează decodarea la plăcuțe standard cu litere, cifre și trei litere finale")
+    parser.add_argument("--refine-crop", action="store_true", help="Compară mai multe decupaje pentru OCR")
     args = parser.parse_args()
     if args.standard_plate and args.beam_width is None:
         parser.error("--standard-plate necesită --beam-width")
@@ -40,7 +41,7 @@ def main():
         file.stem: file for file in (DATA_DIR / "raw" / "images" / args.split).iterdir()
         if file.is_file() and file.suffix.lower() in {".jpg", ".jpeg"}
     }
-    reader = PlateReader(args.detector, args.ocr, args.min_score, args.margin, args.beam_width, args.ocr_inset, args.standard_plate)
+    reader = PlateReader(args.detector, args.ocr, args.min_score, args.margin, args.beam_width, args.ocr_inset, args.standard_plate, args.refine_crop)
     total = excluded = detected = characters = 0
     oracle_hits = pipeline_hits = oracle_errors = pipeline_errors = 0
     for crop, target, _ in dataset.samples:
