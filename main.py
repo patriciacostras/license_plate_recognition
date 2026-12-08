@@ -41,11 +41,20 @@ def main():
     parser.add_argument("--video", type=Path, help="Fișierul video de intrare")
     parser.add_argument("--output", type=Path, help="Fișierul MP4 adnotat")
     checkpoints = Path(__file__).resolve().parent / "models" / "checkpoints"
-    parser.add_argument("--detector", type=Path, default=checkpoints / "detector-640.pt")
-    parser.add_argument("--ocr", type=Path, default=checkpoints / "ocr-augmentat.pt")
+    parser.add_argument("--detector", type=Path, default=checkpoints / "detector-context.pt")
+    parser.add_argument("--ocr", type=Path, default=checkpoints / "ocr-context.pt")
     parser.add_argument("--min-score", type=float, default=0.5, help="Pragul detectorului, între 0 și 1")
-    parser.add_argument("--margin", type=float, default=0.30, help="Marja pe fiecare latură, între 0 și 1")
+    parser.add_argument("--margin", type=float, default=0.15, help="Marja pe fiecare latură, între 0 și 1")
+    parser.add_argument("--beam-width", type=int, help="Număr de secvențe candidate pentru OCR")
+    parser.add_argument("--ocr-inset", type=float, default=0,
+                        help="Margine interioară pentru intrarea OCR, ca fracție din fiecare latură")
+    parser.add_argument("--standard-plate", action="store_true",
+                        help="Limitează decodarea la plăcuțe standard cu litere, cifre și trei litere finale")
     args = parser.parse_args()
+    if args.standard_plate and args.beam_width is None:
+        parser.error("--standard-plate necesită --beam-width")
+    if not 0 <= args.ocr_inset < 0.5:
+        parser.error("--ocr-inset trebuie să fie în intervalul [0, 0.5)")
     if args.video is None and args.output is None:
         check_environment()
         return
@@ -54,10 +63,13 @@ def main():
     if not 0 <= args.min_score <= 1 or not 0 <= args.margin <= 1:
         parser.error("--min-score și --margin trebuie să fie între 0 și 1")
 
+    if args.beam_width is not None and args.beam_width < 1:
+        parser.error("--beam-width trebuie să fie pozitiv")
+
     from inference.pipeline import PlateReader, process_video
 
     try:
-        reader = PlateReader(args.detector, args.ocr, args.min_score, args.margin)
+        reader = PlateReader(args.detector, args.ocr, args.min_score, args.margin, args.beam_width, args.ocr_inset, args.standard_plate)
         frames, readings = process_video(args.video, args.output, reader)
     except (OSError, ValueError, cv2.error) as error:
         parser.exit(1, f"{error}\n")

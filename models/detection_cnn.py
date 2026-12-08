@@ -5,7 +5,7 @@ from torch import nn
 class DetectionCNN(nn.Module):
     """Predict objectness and a plate box at each grid cell."""
 
-    def __init__(self):
+    def __init__(self, *, context=False):
         super().__init__()
         layers = []
         in_channels = 3
@@ -16,6 +16,14 @@ class DetectionCNN(nn.Module):
                 nn.ReLU(inplace=True),
             ))
             in_channels = out_channels
+        if context:
+            for dilation in (1, 2):
+                layers.extend((
+                    nn.Conv2d(in_channels, in_channels, 3, padding=dilation,
+                              dilation=dilation, bias=False),
+                    nn.BatchNorm2d(in_channels),
+                    nn.ReLU(inplace=True),
+                ))
         self.features = nn.Sequential(*layers)
         self.head = nn.Conv2d(in_channels, 5, 1)
         with torch.no_grad():

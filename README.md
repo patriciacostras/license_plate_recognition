@@ -1,6 +1,6 @@
 # License Plate Recognition
 
-Proiect experimental de recunoaștere a plăcuțelor de înmatriculare. Un CNN localizează plăcuța, iar un CNN cu GRU bidirecțional și CTC transcrie decupajul. Ambele modele se antrenează de la zero.
+Proiect experimental de recunoaștere a plăcuțelor de înmatriculare. Un CNN localizează plăcuța, iar o a doua rețea CNN cu decodare CTC transcrie decupajul. Ambele modele pornesc cu greutăți aleatoare. Rețeaua OCR poate fi antrenată și cu un GRU bidirecțional pentru a reproduce experimentele mai vechi.
 
 Scopul demo-ului este să proceseze un fișier video înregistrat și să salveze un MP4 cu predicții suprapuse peste cadre.
 
@@ -14,27 +14,45 @@ python3 -m venv .venv
 
 Fotografiile, adnotările și checkpointurile se păstrează local. Scripturile de detecție citesc imaginile din `data/raw/images/{train,val,test}` și adnotările YOLO din `data/processed/labels/labels/{train,val,test}`.
 
-## Antrenare și inferență
+## Video înregistrat
 
-Pentru detector:
-
-```bash
-.venv/bin/python -m training.train_detection --epochs 5 --size 640 384 --output models/checkpoints/detector-640.pt
-```
-
-Pentru OCR, generează decupajele o singură dată cu `.venv/bin/python -m preprocessing.prepare_recognition`. Completează manual coloana `plate_text` în `data/processed/recognition/train.csv` și `val.csv`, apoi rulează:
+Din folderul proiectului, cu checkpointurile locale disponibile:
 
 ```bash
-.venv/bin/python -m training.train_recognition --steps 1800 --batch-size 32 --augment --balance-tm --validate --output models/checkpoints/ocr-augmentat.pt
+.venv/bin/python main.py --video clip.mov --output clip-adnotat.mp4 --beam-width 20 --standard-plate
 ```
 
-Cu cele două checkpointuri disponibile, procesează un clip:
+Alege un nume nou pentru fiecare export. MP4-ul adnotat conține pista video. Opțiunea `--standard-plate` limitează OCR-ul la formatul cu una sau două litere, două sau trei cifre și trei litere finale.
+
+## Reproducerea modelelor
+
+Antrenează detectorul:
 
 ```bash
-.venv/bin/python main.py --video clip.mov --output clip-adnotat.mp4
+.venv/bin/python -m training.train_detection --epochs 8 --size 640 384 --context --box-loss giou --output models/checkpoints/detector-context.pt
 ```
 
-Alege un nume nou pentru fiecare fișier de ieșire. MP4-ul adnotat conține pista video.
+Generează decupajele o singură dată cu `.venv/bin/python -m preprocessing.prepare_recognition`. Completează manual coloana `plate_text` în CSV-urile din `data/processed/recognition`. Pentru antrenarea OCR de mai jos, randările refolosesc exclusiv transcrierile din `train.csv`. Căile către fonturi sunt cele de pe macOS și pot fi înlocuite cu fonturi TTF locale.
+
+```bash
+.venv/bin/python -m training.train_recognition --steps 1700 --render-steps 1700 --render-aligned \
+  --render-font "/System/Library/Fonts/Supplemental/DIN Condensed Bold.ttf" \
+  --render-font "/System/Library/Fonts/Supplemental/Arial Narrow Bold.ttf" \
+  --batch-size 32 --resize-mode stretch --local --augment --augment-strength 0.5 --balance-tm --validate \
+  --output models/checkpoints/ocr-aliniat.pt
+
+.venv/bin/python -m training.train_recognition --steps 1300 --batch-size 48 --resize-mode stretch \
+  --local --crop-context --augment --augment-strength 0.5 --balance-tm --learning-rate 0.0003 --validate \
+  --init-checkpoint models/checkpoints/ocr-aliniat.pt --output models/checkpoints/ocr-context.pt
+```
+
+Evaluează OCR-ul pe decupajele adnotate și fluxul complet pe fotografiile originale:
+
+```bash
+.venv/bin/python -m training.evaluate_pipeline --split test \
+  --detector models/checkpoints/detector-context.pt --ocr models/checkpoints/ocr-context.pt \
+  --margin 0.15 --beam-width 20 --standard-plate
+```
 
 ## Rezultate experimentale
 
@@ -51,4 +69,6 @@ Alege un nume nou pentru fiecare fișier de ieșire. MP4-ul adnotat conține pis
 | OCR cu 231 de decupaje și intensitatea augmentării 0,5 | 0/34 numere complete, CER 75,4% (75,0% cu beam search) |
 | OCR cu 231 de decupaje, BatchNorm recalibrat pe train | 0/34 numere complete, CER 70,8% (72,0% cu beam search) |
 
-Fluxul video a fost verificat pe un clip de probă generat dintr-o fotografie. Evaluarea pe un clip înregistrat rămâne de făcut.
+Detectorul cu straturi suplimentare a obținut 30/67 la IoU ≥ 0,5 pe validare. Configurația video a obținut 5/34 citiri exacte pe fotografiile originale din validare. Pe setul separat de 60 de plăcuțe transcrise manual, OCR-ul a citit 42/60 exact din decupajele adnotate, iar fluxul complet a citit 15/60 exact din fotografiile originale.
+
+Exportul MP4 a fost verificat pe un clip de probă de 48 de cadre, compus din șase fotografii de test. Numărul a fost citit integral în una dintre cele șase scene. Evaluarea pe o filmare reală rămâne de făcut.

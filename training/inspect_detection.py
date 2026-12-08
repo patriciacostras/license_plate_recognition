@@ -102,7 +102,7 @@ def main():
     dataset = SinglePlateDataset(DATA_DIR, "val", tuple(checkpoint["image_size"]))
     if not dataset:
         parser.error("splitul val nu are imagini eligibile")
-    model = DetectionCNN().to(DEVICE)
+    model = DetectionCNN(context=checkpoint.get("context", False)).to(DEVICE)
     model.load_state_dict(checkpoint["model_state_dict"])
     model.eval()
 

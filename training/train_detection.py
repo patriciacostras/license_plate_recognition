@@ -125,6 +125,7 @@ def main():
     parser.add_argument("--size", nargs=2, type=int, metavar=("WIDTH", "HEIGHT"), default=(320, 192))
     parser.add_argument("--box-loss", choices=("mse", "giou"), default="mse",
                         help="giou adaugă o penalizare bazată pe suprapunerea dreptunghiurilor")
+    parser.add_argument("--context", action="store_true", help="Adaugă straturi care văd o zonă mai largă")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     steps = 150 if args.steps is None else args.steps
@@ -144,7 +145,7 @@ def main():
     print(f"Rezoluție: {size[0]} × {size[1]} | Box loss: {args.box_loss}")
     train = SinglePlateDataset(DATA_DIR, "train", size)
     print(f"Train: {len(train)} imagini eligibile. Imagini omise: {train.skipped}", flush=True)
-    model = DetectionCNN().to(DEVICE)
+    model = DetectionCNN(context=args.context).to(DEVICE)
     optimizer = torch.optim.Adam(model.parameters(), lr=LEARNING_RATE)
     metadata = {}
     if args.epochs is None:
@@ -159,7 +160,8 @@ def main():
 
     with args.output.open("xb") as output:
         weights = {key: value.detach().cpu() for key, value in model.state_dict().items()}
-        torch.save({"model_state_dict": weights, "image_size": size, "box_loss": args.box_loss, **metadata}, output)
+        torch.save({"model_state_dict": weights, "image_size": size, "box_loss": args.box_loss,
+                    "context": args.context, **metadata}, output)
     print(f"Checkpoint salvat: {args.output}")
 
 

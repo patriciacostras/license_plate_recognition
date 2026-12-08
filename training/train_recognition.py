@@ -7,7 +7,7 @@ from torch.nn import functional as F
 
 from config import DATA_DIR, DEVICE, LEARNING_RATE, RANDOM_SEED
 from models.recognition_cnn import ALPHABET, BLANK, RecognitionCNN, decode_greedy
-from preprocessing.recognition_dataset import IMAGE_SIZE, RecognitionDataset
+from preprocessing.recognition_dataset import IMAGE_SIZE, RESIZE_MODES, RecognitionDataset
 
 
 @torch.inference_mode()
@@ -62,6 +62,30 @@ def augment_plates(images, strength=1.0):
     return ((shifted - 0.5) * contrast + 0.5 + brightness).clamp(0, 1)
 
 
+def train_on_rendered(model, optimizer, images, alignments, targets, steps, batch_size, device):
+    criterion = nn.CTCLoss(blank=BLANK)
+    character_weights = torch.ones(len(ALPHABET) + 1, device=device)
+    character_weights[BLANK] = 0.3
+    for step in range(1, steps + 1):
+        indices = torch.randint(len(images), (batch_size,)).tolist()
+        samples = torch.stack([images[index] for index in indices]).to(device)
+        optimizer.zero_grad()
+        if alignments is not None:
+            labels = torch.stack([alignments[index] for index in indices]).to(device)
+            logits = model(samples)
+            loss = F.cross_entropy(logits.transpose(1, 2), labels, weight=character_weights)
+        else:
+            labels = [targets[index % len(targets)] for index in indices]
+            lengths = torch.tensor([len(label) for label in labels])
+            logits = model(augment_plates(samples)).log_softmax(dim=-1).transpose(0, 1)
+            frames = torch.full((batch_size,), logits.shape[0], dtype=torch.long)
+            loss = criterion(logits, torch.cat(labels).to(device), frames, lengths)
+        loss.backward()
+        optimizer.step()
+        if step == 1 or step % 250 == 0 or step == steps:
+            print(f"Randări, pasul {step}/{steps} | loss {loss.item():.4f}", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Probă OCR cu transcrierile completate din train.csv.")
     parser.add_argument("--steps", type=int, default=650)
@@ -72,6 +96,18 @@ def main():
     parser.add_argument("--augment", action="store_true", help="Aplică variații ușoare decupajelor de train")
     parser.add_argument("--augment-strength", type=float, default=1.0,
                         help="Intensitatea augmentării, între 0 și 1")
+    parser.add_argument("--resize-mode", choices=RESIZE_MODES, default="contain")
+    parser.add_argument("--render-steps", type=int, default=0,
+                        help="Pași inițiali pe imagini randate din transcrierile existente")
+    parser.add_argument("--render-aligned", action="store_true",
+                        help="Folosește poziția cunoscută a caracterelor în faza pe randări")
+    parser.add_argument("--render-font", type=Path, action="append", default=[],
+                        help="Cale către un font TTF pentru randare; se poate repeta")
+    parser.add_argument("--local", action="store_true", help="Clasifică local coloanele CNN")
+    parser.add_argument("--crop-context", action="store_true",
+                        help="Include decupaje extinse în fotografiile originale din train")
+    parser.add_argument("--init-checkpoint", type=Path, help="Pornește de la greutățile unei rulări OCR locale")
+    parser.add_argument("--learning-rate", type=float, default=LEARNING_RATE)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if args.steps < 1 or (args.batch_size is not None and args.batch_size < 1):
@@ -80,6 +116,16 @@ def main():
         parser.error("--augment-strength trebuie să fie în intervalul (0, 1]")
     if args.augment_strength != 1 and not args.augment:
         parser.error("--augment-strength se folosește împreună cu --augment")
+    if args.render_steps < 0 or (args.render_steps and not args.render_font):
+        parser.error("--render-steps necesită cel puțin un --render-font")
+    if args.render_aligned and not args.render_steps:
+        parser.error("--render-aligned necesită --render-steps")
+    if args.render_steps and args.resize_mode != "stretch":
+        parser.error("randările se folosesc cu --resize-mode stretch")
+    if not 0 < args.learning_rate < float("inf"):
+        parser.error("--learning-rate trebuie să fie pozitiv și finit")
+    if args.init_checkpoint and args.render_steps:
+        parser.error("alege fie --init-checkpoint, fie --render-steps")
     if args.output.exists() or args.output.resolve().is_relative_to(DATA_DIR.resolve()):
         parser.error("alege un checkpoint nou, în afara folderului data")
 
@@ -90,10 +136,15 @@ def main():
         torch.set_num_threads(min(4, torch.get_num_threads()))
     print(f"Dispozitiv pentru OCR: {device}", flush=True)
     manifest = DATA_DIR / "processed" / "recognition" / "train.csv"
-    dataset = RecognitionDataset(manifest)
+    dataset = RecognitionDataset(manifest, args.resize_mode)
     if not dataset:
         parser.error("train.csv nu conține transcrieri")
-    images, texts, targets = zip(*(dataset[index] for index in range(len(dataset))))
+    examples = [dataset[index] for index in range(len(dataset))]
+    if args.crop_context:
+        from preprocessing.context_recognition import contextual_plates
+
+        examples.extend(contextual_plates(dataset, DATA_DIR, RANDOM_SEED))
+    images, texts, targets = zip(*examples)
     images = torch.stack(images).to(device)
     batch_size = min(args.batch_size or len(texts), len(texts))
     strength = args.augment_strength if args.augment else 0.0
@@ -107,8 +158,14 @@ def main():
     combined_targets = torch.cat(targets).to(device)
     input_lengths = torch.full((len(texts),), frame_count, dtype=torch.long)
 
-    model = RecognitionCNN().to(device)
-    optimizer = torch.optim.Adam(model.parameters(), lr=LEARNING_RATE)
+    model = RecognitionCNN(local=args.local).to(device)
+    if args.init_checkpoint:
+        initial = torch.load(args.init_checkpoint, map_location="cpu", weights_only=True)
+        if (initial.get("local", False) != args.local or initial.get("resize_mode", "contain") != args.resize_mode
+                or tuple(initial["image_size"]) != IMAGE_SIZE or initial["alphabet"] != ALPHABET):
+            parser.error("checkpointul inițial nu corespunde arhitecturii sau preprocesării")
+        model.load_state_dict(initial["model_state_dict"])
+    optimizer = torch.optim.Adam(model.parameters(), lr=args.learning_rate)
     criterion = nn.CTCLoss(blank=BLANK, reduction="none" if args.balance_tm else "mean")
     if args.balance_tm:
         tm = torch.tensor([text.startswith("TM") for text in texts], device=device)
@@ -121,6 +178,19 @@ def main():
         print(f"Ponderare CTC: {tm_count} cu TM, {other_count} cu alte prefixe", flush=True)
     print(f"Potriviri exacte înainte de antrenare: {count_matches(model, images, texts)}/{len(texts)}",
           flush=True)
+    if args.render_steps:
+        from preprocessing.render_recognition import rendered_training_plates
+
+        unique = dict(zip(texts, targets))
+        try:
+            rendered, alignments = rendered_training_plates(unique, args.render_font, RANDOM_SEED)
+        except OSError as error:
+            parser.error(f"Nu pot deschide fontul pentru randare: {error}")
+        print(f"Imagini de antrenare randate: {len(rendered)}", flush=True)
+        train_on_rendered(model, optimizer, rendered, alignments if args.render_aligned else None,
+                          list(unique.values()), args.render_steps, batch_size, device)
+        optimizer = torch.optim.Adam(model.parameters(), lr=args.learning_rate)
+
     for step in range(1, args.steps + 1):
         model.train()
         optimizer.zero_grad()
@@ -149,17 +219,22 @@ def main():
                   flush=True)
 
     if args.validate:
-        validate(model, RecognitionDataset(manifest.with_name("val.csv")), texts, device)
+        validate(model, RecognitionDataset(manifest.with_name("val.csv"), args.resize_mode), texts, device)
 
     with args.output.open("xb") as output:
         torch.save({
             "model_state_dict": {key: value.cpu() for key, value in model.state_dict().items()},
             "image_size": IMAGE_SIZE,
+            "resize_mode": args.resize_mode,
             "alphabet": ALPHABET,
+            "local": args.local,
             "balance_tm": args.balance_tm,
             "batch_size": batch_size,
             "augment": args.augment,
             "augment_strength": strength,
+            "render_steps": args.render_steps,
+            "render_aligned": args.render_aligned,
+            "crop_context": args.crop_context,
         }, output)
     print(f"Checkpoint salvat: {args.output}")
 

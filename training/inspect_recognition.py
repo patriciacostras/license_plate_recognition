@@ -8,7 +8,7 @@ from torch.utils.data import DataLoader
 
 from config import DATA_DIR
 from models.recognition_cnn import ALPHABET, RecognitionCNN, decode_beam, decode_greedy
-from preprocessing.recognition_dataset import IMAGE_SIZE, RecognitionDataset
+from preprocessing.recognition_dataset import IMAGE_SIZE, RecognitionDataset, inset_plate
 
 
 def edit_counts(target, predicted):
@@ -68,7 +68,15 @@ def main():
     parser.add_argument("--beam-width", type=int, help="Păstrează mai multe secvențe candidate în decodarea CTC")
     parser.add_argument("--recalibrate-bn", action="store_true",
                         help="Actualizează statisticile BatchNorm din decupajele originale din train")
+    parser.add_argument("--ocr-inset", type=float, default=0,
+                        help="Margine interioară pentru intrarea OCR, ca fracție din fiecare latură")
+    parser.add_argument("--standard-plate", action="store_true",
+                        help="Limitează decodarea la plăcuțe standard cu litere, cifre și trei litere finale")
     args = parser.parse_args()
+    if args.standard_plate and args.beam_width is None:
+        parser.error("--standard-plate necesită --beam-width")
+    if not 0 <= args.ocr_inset < 0.5:
+        parser.error("--ocr-inset trebuie să fie în intervalul [0, 0.5)")
     if args.beam_width is not None and args.beam_width < 1:
         parser.error("--beam-width trebuie să fie pozitiv")
 
@@ -76,17 +84,18 @@ def main():
     checkpoint = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
     if tuple(checkpoint["image_size"]) != IMAGE_SIZE or checkpoint["alphabet"] != ALPHABET:
         parser.error("dimensiunea imaginilor sau alfabetul nu corespund modelului")
-    model = RecognitionCNN()
+    model = RecognitionCNN(local=checkpoint.get("local", False))
     model.load_state_dict(checkpoint["model_state_dict"])
     model.eval()
+    resize_mode = checkpoint.get("resize_mode", "contain")
     manifests = DATA_DIR / "processed" / "recognition"
     if args.recalibrate_bn:
-        training = RecognitionDataset(manifests / "train.csv")
+        training = RecognitionDataset(manifests / "train.csv", resize_mode)
         if not training:
             parser.error("train.csv nu conține decupaje transcrise pentru recalibrare")
         recalibrate_batch_norm(model, training)
         print(f"BatchNorm recalibrat pe {len(training)} decupaje de antrenare.")
-    dataset = RecognitionDataset(manifests / "val.csv")
+    dataset = RecognitionDataset(manifests / "val.csv", resize_mode)
     if not dataset:
         parser.error("val.csv nu conține transcrieri")
 
@@ -96,8 +105,11 @@ def main():
     operations = Counter()
     for index, (path, _, _) in enumerate(dataset.samples):
         image, target, _ = dataset[index]
-        logits = model(image.unsqueeze(0))
-        predictions = decode_greedy(logits) if args.beam_width is None else decode_beam(logits, args.beam_width)
+        logits = model(inset_plate(image, args.ocr_inset).unsqueeze(0))
+        if args.beam_width is None:
+            predictions = decode_greedy(logits)
+        else:
+            predictions = decode_beam(logits, args.beam_width, standard_plate=args.standard_plate)
         predicted, = predictions
         _, substitutions, deletions, insertions = edit_counts(target, predicted)
         operations.update({"înlocuiri": substitutions, "omisiuni": deletions, "adăugiri": insertions})

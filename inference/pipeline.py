@@ -9,31 +9,39 @@ from PIL import Image
 
 from config import DEVICE
 from models.detection_cnn import DetectionCNN, best_boxes
-from models.recognition_cnn import ALPHABET, RecognitionCNN, decode_greedy
+from models.recognition_cnn import ALPHABET, RecognitionCNN, decode_beam, decode_greedy
 from preprocessing.detection_dataset import prepare_detector_image
-from preprocessing.recognition_dataset import IMAGE_SIZE, prepare_plate
+from preprocessing.recognition_dataset import IMAGE_SIZE, inset_plate, prepare_plate
 
 
 class PlateReader:
-    def __init__(self, detector_path, ocr_path, min_score, margin):
+    def __init__(self, detector_path, ocr_path, min_score, margin, beam_width=None, ocr_inset=0, standard_plate=False):
         torch.set_num_threads(min(4, torch.get_num_threads()))
         detector = torch.load(detector_path, map_location="cpu", weights_only=True)
         ocr = torch.load(ocr_path, map_location="cpu", weights_only=True)
         if tuple(ocr["image_size"]) != IMAGE_SIZE or ocr["alphabet"] != ALPHABET:
             raise ValueError("Checkpointul OCR nu corespunde dimensiunii sau alfabetului modelului.")
-        self.detector = DetectionCNN().to(DEVICE)
+        self.detector = DetectionCNN(context=detector.get("context", False)).to(DEVICE)
         self.detector.load_state_dict(detector["model_state_dict"])
         self.detector.eval()
         self.detector_size = tuple(detector["image_size"])
-        self.ocr = RecognitionCNN()
+        self.ocr = RecognitionCNN(local=ocr.get("local", False))
         self.ocr.load_state_dict(ocr["model_state_dict"])
         self.ocr.eval()
+        self.ocr_resize_mode = ocr.get("resize_mode", "contain")
         self.min_score = min_score
         self.margin = margin
+        self.beam_width = beam_width
+        self.ocr_inset = ocr_inset
+        self.standard_plate = standard_plate
 
     @torch.inference_mode()
     def read(self, frame):
         image = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+        return self.read_image(image)
+
+    @torch.inference_mode()
+    def read_image(self, image):
         pixels = prepare_detector_image(image, self.detector_size)
         logits = self.detector(pixels.unsqueeze(0).to(DEVICE))
         score = logits[0, 0].max().sigmoid().item()
@@ -48,9 +56,17 @@ class PlateReader:
         if right <= left or bottom <= top:
             return None
         bounds = (left, top, right, bottom)
-        plate = prepare_plate(image.crop(bounds))
-        text, = decode_greedy(self.ocr(plate.unsqueeze(0)))
-        return bounds, text
+        return bounds, self.recognize(image.crop(bounds))
+
+    @torch.inference_mode()
+    def recognize(self, crop):
+        plate = prepare_plate(crop, self.ocr_resize_mode)
+        logits = self.ocr(inset_plate(plate, self.ocr_inset).unsqueeze(0))
+        if self.beam_width is None:
+            texts = decode_greedy(logits)
+        else:
+            texts = decode_beam(logits, self.beam_width, standard_plate=self.standard_plate)
+        return texts[0]
 
 
 def process_video(source, output, reader):
