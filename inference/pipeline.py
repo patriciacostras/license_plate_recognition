@@ -10,7 +10,7 @@ from PIL import Image
 
 from config import DEVICE
 from inference.plate_regions import text_plate_regions, tight_plate_regions
-from inference.video_stability import StablePlate
+from inference.video_stability import StablePlate, overlap
 from models.detection_cnn import DetectionCNN, best_boxes
 from models.recognition_cnn import ALPHABET, RecognitionCNN, decode_beam, decode_greedy
 from preprocessing.detection_dataset import prepare_detector_image
@@ -84,16 +84,36 @@ class PlateReader:
         if not self.refine_crop and not self.tight_plate:
             return bounds[0], self.recognize(image.crop(bounds[0]))
 
+        return self.read_candidates(image, bounds)
+
+    @torch.inference_mode()
+    def read_near(self, frame, previous, expected):
+        image = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+        left, top, right, bottom = previous
+        width, height = right - left, bottom - top
+        search = (max(0, left - width // 2), max(0, top - height),
+                  min(image.width, right + width // 2), min(image.height, bottom + height))
+        candidates = [previous]
+        candidates.extend(tight_plate_regions(image, search))
+        candidates.extend(text_plate_regions(image, search))
+        candidates = list(dict.fromkeys(box for box in candidates if overlap(previous, box) >= 0.25))
+        return self.read_candidates(image, candidates, expected=expected)
+
+    def read_candidates(self, image, bounds, *, expected=None):
+        if not bounds:
+            return None
         logits = self.ocr(torch.stack([self.prepare_crop(image.crop(box)) for box in bounds]))
         texts = self.decode(logits)
         ranked = []
         for index, text in enumerate(texts):
-            if not text:
+            if not text or (expected is not None and text != expected):
                 continue
             targets = torch.tensor([ALPHABET.index(character) + 1 for character in text])
             log_probs = logits[index].log_softmax(dim=-1).unsqueeze(1)
             loss = F.ctc_loss(log_probs, targets, [len(log_probs)], [len(text)], reduction="sum")
             ranked.append((loss.item() / len(text), index))
+        if expected is not None and not ranked:
+            return None
         _, best = min(ranked, default=(float("inf"), 0))
         return bounds[best], texts[best]
 
@@ -146,7 +166,18 @@ def process_video(source, output, reader, *, stabilize=False, roi=None):
                 if not writer.isOpened():
                     raise ValueError("OpenCV nu poate crea fișierul video.")
                 while ok:
-                    result = reader.read(frame[y1:y2, x1:x2])
+                    viewport = frame[y1:y2, x1:x2]
+                    result = reader.read(viewport)
+                    if tracker is not None and reader.tight_plate:
+                        prior = tracker.confirmed(frames)
+                        if prior is not None:
+                            (left, top, right, bottom), text = prior
+                            local_bounds = (left - x1, top - y1, right - x1, bottom - y1)
+                            if (result is None or result[1] != text
+                                    or overlap(local_bounds, result[0]) < 0.25):
+                                recovered = reader.read_near(viewport, local_bounds, text)
+                                if recovered is not None:
+                                    result = recovered
                     if result is not None:
                         (left, top, right, bottom), text = result
                         result = (left + x1, top + y1, right + x1, bottom + y1), text

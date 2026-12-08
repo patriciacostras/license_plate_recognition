@@ -41,6 +41,11 @@ class StablePlate:
         self.last_seen = frame_index
         self.votes.append(text if STANDARD_PLATE.fullmatch(text) else "")
 
+        return self.confirmed(frame_index)
+
+    def confirmed(self, frame_index):
+        if self.bounds is None or frame_index - self.last_seen > self.max_gap:
+            return None
         counts = Counter(vote for vote in self.votes if vote).most_common(2)
         if not counts or counts[0][1] < 2 or (len(counts) == 2 and counts[0][1] == counts[1][1]):
             return None
