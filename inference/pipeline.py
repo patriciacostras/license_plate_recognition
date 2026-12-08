@@ -183,19 +183,18 @@ def process_video(source, output, reader, *, stabilize=False, roi=None):
                         result = (left + x1, top + y1, right + x1, bottom + y1), text
                     if tracker is not None:
                         result = tracker.update(result, frames)
+                    text = ""
                     if result is not None:
                         (left, top, right, bottom), text = result
+                    if text:
                         color = (50, 235, 80)
                         cv2.rectangle(frame, (left, top), (right - 1, bottom - 1), color, 2)
-                        caption = f"OCR: {text}" if text else "OCR: text necitit"
-                        position = (left, max(18, top - 6))
-                    else:
-                        caption, position, color = "Placuta neconfirmata" if stabilize else "Placuta nedetectata", (12, 24), (230, 230, 230)
-                        text = ""
-                    text_width = cv2.getTextSize(caption, cv2.FONT_HERSHEY_SIMPLEX, 0.65, 2)[0][0]
-                    position = (max(0, min(position[0], width - text_width - 4)), position[1])
-                    cv2.putText(frame, caption, position, cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 0, 0), 4)
-                    cv2.putText(frame, caption, position, cv2.FONT_HERSHEY_SIMPLEX, 0.65, color, 2)
+                        caption = f"OCR: {text}"
+                        font = cv2.FONT_HERSHEY_SIMPLEX
+                        text_width = cv2.getTextSize(caption, font, 0.65, 2)[0][0]
+                        position = (max(0, min(left, width - text_width - 4)), max(18, top - 6))
+                        cv2.putText(frame, caption, position, font, 0.65, (0, 0, 0), 4)
+                        cv2.putText(frame, caption, position, font, 0.65, color, 2)
                     if width != padded_width or height != padded_height:
                         frame = cv2.copyMakeBorder(frame, 0, padded_height - height,
                                                    0, padded_width - width, cv2.BORDER_CONSTANT)
