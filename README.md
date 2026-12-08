@@ -79,7 +79,7 @@ Pentru a compara mai multe decupaje în jurul aceleiași detecții, adaugă `--r
 .venv/bin/python main.py --video clip.mov --output clip-adnotat.webm --beam-width 20 --standard-plate --refine-crop
 ```
 
-Pentru filmări cu un număr instabil, `--tight-plate` aplică OCR doar pe contururile dreptunghiulare găsite lângă detecția CNN, iar `--stabilize` afișează chenarul și numărul după ce citirea se repetă în aceeași zonă. Opțiunile sunt mai potrivite pentru plăcuțe deschise la culoare, pe un singur rând.
+Pentru filmări cu un număr instabil, `--tight-plate` caută contururi dreptunghiulare și grupuri de caractere întunecate lângă detecția CNN, apoi aplică OCR pe regiunile candidate, iar `--stabilize` afișează chenarul și numărul după ce citirea se repetă în aceeași zonă. Opțiunile sunt mai potrivite pentru plăcuțe deschise la culoare, pe un singur rând.
 
 ```bash
 .venv/bin/python main.py --video clip.mov --output clip-stabilizat.webm --beam-width 20 --standard-plate --tight-plate --stabilize
