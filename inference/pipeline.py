@@ -9,7 +9,7 @@ from torch.nn import functional as F
 from PIL import Image
 
 from config import DEVICE
-from inference.plate_regions import tight_plate_regions
+from inference.plate_regions import text_plate_regions, tight_plate_regions
 from inference.video_stability import StablePlate
 from models.detection_cnn import DetectionCNN, best_boxes
 from models.recognition_cnn import ALPHABET, RecognitionCNN, decode_beam, decode_greedy
@@ -75,6 +75,10 @@ class PlateReader:
             search = (max(0, left - pad_x), max(0, top - pad_y),
                       min(image.width, right + pad_x), min(image.height, bottom + pad_y))
             bounds = tight_plate_regions(image, search)
+            bounds.extend(text_plate_regions(image, search))
+            if not bounds:
+                fallback = (0, image.height // 3, image.width, image.height * 3 // 4)
+                bounds = text_plate_regions(image, fallback)
             if not bounds:
                 return None
         if not self.refine_crop and not self.tight_plate:
